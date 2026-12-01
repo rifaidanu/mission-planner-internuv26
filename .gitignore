@@ -1,1 +1,4 @@
 claude.md
+
+*.venv
+_pycache_

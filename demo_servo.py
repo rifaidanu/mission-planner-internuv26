@@ -73,25 +73,35 @@ def set_servo(master, channel, pwm, timeout=3.0):
     raise PixhawkError("Tidak ada COMMAND_ACK untuk DO_SET_SERVO.")
 
 
-def baca_output(master, channel, timeout=3.0):
-    """Lapisan 5: baca PWM yang benar-benar dikeluarkan Pixhawk di channel ini."""
-    master.mav.command_long_send(  # minta 1x pesan SERVO_OUTPUT_RAW
-        master.target_system, master.target_component,
-        M.MAV_CMD_REQUEST_MESSAGE, 0, M.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 0, 0, 0, 0, 0, 0,
-    )
+def baca_output(master, channel, pwm_diharapkan, timeout=3.0):
+    """Lapisan 5: baca PWM yang benar-benar dikeluarkan Pixhawk di channel ini.
+
+    Pesan SERVO_OUTPUT_RAW lama (yang tertahan di buffer, atau dikirim sebelum
+    perintah kita diproses) bisa masih berisi nilai sebelumnya. Jadi kita terus
+    membaca sampai nilainya sama dengan yang diminta, atau waktu habis.
+    """
+    terakhir = None  # nilai terakhir yang terbaca
     batas = time.time() + timeout
     while time.time() < batas:
-        msg = master.recv_match(type="SERVO_OUTPUT_RAW", blocking=True, timeout=batas - time.time())
+        master.mav.command_long_send(  # minta 1x pesan SERVO_OUTPUT_RAW
+            master.target_system, master.target_component,
+            M.MAV_CMD_REQUEST_MESSAGE, 0, M.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 0, 0, 0, 0, 0, 0,
+        )
+        msg = master.recv_match(type="SERVO_OUTPUT_RAW", blocking=True, timeout=min(0.5, batas - time.time()))
         if msg is not None and msg.port == 0:  # port 0 = channel 1-16
-            return getattr(msg, f"servo{channel}_raw")  # mis. servo5_raw
-    raise PixhawkError("SERVO_OUTPUT_RAW tidak diterima.")
+            terakhir = getattr(msg, f"servo{channel}_raw")  # mis. servo5_raw
+            if terakhir == pwm_diharapkan:  # output sudah berubah
+                return terakhir
+    if terakhir is None:
+        raise PixhawkError("SERVO_OUTPUT_RAW tidak diterima.")
+    return terakhir  # tidak pernah sama -> dilaporkan BEDA oleh pemanggil
 
 
 def gerak(master, channel, pwm):
     """Set satu nilai lalu tampilkan hasilnya."""
     set_servo(master, channel, pwm)  # lapisan 4
     time.sleep(0.2)  # beri waktu output berubah
-    aktual = baca_output(master, channel)  # lapisan 5
+    aktual = baca_output(master, channel, pwm)  # lapisan 5
     tanda = "OK" if aktual == pwm else "BEDA"
     print(f"  channel {channel}: minta {pwm} us -> COMMAND_ACK ACCEPTED -> output {aktual} us [{tanda}]")
 
